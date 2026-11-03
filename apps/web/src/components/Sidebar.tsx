@@ -196,6 +196,15 @@ import {
 import type { SidebarThreadSummary } from "../types";
 import { resolveSidebarRowLayout } from "./sidebar/sidebarRowLayout";
 import { cn } from "~/lib/utils";
+import { SidebarViewPicker } from "./sidebar/SidebarViewPicker";
+import {
+  applySidebarView,
+  setActiveSidebarViewId,
+  sidebarViewHasProject,
+  sidebarViewProjectKey,
+  useActiveSidebarViewId,
+  useSidebarViews,
+} from "../sidebarViews";
 import {
   buildDraftActionMenuItems,
   buildGroupMenuItems,
@@ -1221,18 +1230,30 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     setPersistedProjectScopeKeys(keys);
     scrollSidebarToTop(sidebarContentRef.current);
   });
+  const [sidebarViews] = useSidebarViews();
+  const persistedActiveViewId = useActiveSidebarViewId();
+  // A deleted view reads as no view.
+  const chosenView = sidebarViews.find((view) => view.id === persistedActiveViewId) ?? null;
+  const selectView = (viewId: string | null) => {
+    clearSelection();
+    setActiveSidebarViewId(viewId);
+    scrollSidebarToTop(sidebarContentRef.current);
+  };
   // A scope whose project is gone reads as all projects once every snapshot has
   // loaded. The stored keys are left alone, so the scope returns with its project.
   // An archived project's scope reads as all projects, matching the menu.
   const scopeGroups = pickableProjectGroups(projectGroups);
-  const resolveProjectScope = (keys: readonly string[]) =>
-    resolveSidebarProjectScope({
-      groups: projectGroups,
-      keys,
-      settings: projectGroupingSettings,
-      canClearMissingScope: allProjectSnapshotsReady && allProjectConfigsReady,
-    });
-  const chosenProjectScope = resolveProjectScope(persistedProjectScopeKeys);
+  const resolveProjectScope = (keys: readonly string[], view: typeof chosenView) =>
+    applySidebarView(
+      resolveSidebarProjectScope({
+        groups: projectGroups,
+        keys,
+        settings: projectGroupingSettings,
+        canClearMissingScope: allProjectSnapshotsReady && allProjectConfigsReady,
+      }),
+      view,
+    );
+  const chosenProjectScope = resolveProjectScope(persistedProjectScopeKeys, chosenView);
   const isSearchingThreads = threadSearchQuery.trim().length > 0;
   const showRecentSearches = searchFocused && !isSearchingThreads && recentSearches.length > 0;
   const showThreadList = !isSearchingThreads && !showRecentSearches;
@@ -1295,21 +1316,40 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               ref.projectId === revealHiddenThread.projectId,
           ),
         );
+  // A revealed thread outside the view leaves the view.
+  const revealLeavesView =
+    revealHiddenThread !== null &&
+    chosenView !== null &&
+    !sidebarViewHasProject(chosenView, revealHiddenThread);
+  const scopedView = revealLeavesView ? null : chosenView;
+  const unviewedProjectKeys = revealLeavesView
+    ? resolveProjectScope(persistedProjectScopeKeys, null).scopedProjectKeys
+    : undefined;
+  // Leaving the view is enough when the project scope already lists the thread.
+  const viewAloneHidesReveal =
+    revealHiddenThread !== null &&
+    (unviewedProjectKeys === null ||
+      (unviewedProjectKeys?.has(
+        sidebarViewProjectKey(revealHiddenThread.environmentId, revealHiddenThread.projectId),
+      ) ??
+        false));
   // A thread of an archived or missing project has no scope to add, so all projects show.
   const widenedProjectScopeKeys =
     revealHiddenThread === null
       ? null
-      : revealProjectGroup === undefined
-        ? []
-        : [...persistedProjectScopeKeys, revealProjectGroup.projectKey];
+      : viewAloneHidesReveal
+        ? persistedProjectScopeKeys
+        : revealProjectGroup === undefined
+          ? []
+          : [...persistedProjectScopeKeys, revealProjectGroup.projectKey];
   const {
     projectScopeKeys,
     projectGroups: scopedProjectGroups,
     scopedProjectKeys,
   } = widenedProjectScopeKeys === null
     ? chosenProjectScope
-    : resolveProjectScope(widenedProjectScopeKeys);
-  const projectScopeKey = JSON.stringify([projectScopeKeys, excludedIds]);
+    : resolveProjectScope(widenedProjectScopeKeys, scopedView);
+  const projectScopeKey = JSON.stringify([projectScopeKeys, excludedIds, scopedView?.id ?? null]);
   const changeEnvironmentFilter = useStableCallback((next: ReadonlySet<EnvironmentId>) => {
     const keys = filterSidebarProjectScopeKeysByEnvironment({
       groups: projectGroups,
@@ -1349,7 +1389,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     if (widenedProjectScopeKeys === null) return;
     clearSelection();
     setPersistedProjectScopeKeys(widenedProjectScopeKeys);
-  }, [clearSelection, widenedProjectScopeKeys, setPersistedProjectScopeKeys]);
+    if (revealLeavesView) setActiveSidebarViewId(null);
+  }, [clearSelection, widenedProjectScopeKeys, setPersistedProjectScopeKeys, revealLeavesView]);
   const revealActiveRow = useActiveRowReveal(routeReveal, routeRevealKey, routeKeyInPlace);
   const [departingThreadKey, setDepartingThreadKey] = useState<string | null>(null);
   if (departingThreadKey !== null && departingThreadKey !== routeThreadKey) {
@@ -1360,7 +1401,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     setDepartingThreadKey((current) => (current === threadKey ? null : current));
   const showProjectEnvironments = projectGroupsSpanEnvironments(projectGroups);
   const rowLayout = resolveSidebarRowLayout(storedRowLayout);
-  const scopedProjectRefs = scopedProjectGroups.flatMap((project) => project.memberProjectRefs);
+  const scopedProjectRefs =
+    scopedProjectKeys === null
+      ? null
+      : projects
+          .filter((project) =>
+            scopedProjectKeys.has(sidebarViewProjectKey(project.environmentId, project.id)),
+          )
+          .map((project) => ({ environmentId: project.environmentId, projectId: project.id }));
   const searchEnvironmentLabels =
     environmentLabelById.size > 1
       ? Object.fromEntries(
@@ -1371,7 +1419,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         )
       : undefined;
   const threadSearch = useThreadSearch(connectedEnvironmentIds, threadSearchQuery, {
-    ...(scopedProjectGroups.length === 0
+    ...(scopedProjectRefs === null
       ? {}
       : { projectIdsByEnvironment: groupProjectIdsByEnvironment(scopedProjectRefs) }),
     ...(searchEnvironmentLabels === undefined
@@ -1525,7 +1573,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     folderGroups: boringSidebarEnabled
       ? scopedProjectGroups.length === 0
         ? // An archived project keeps a folder for its active threads, below the rest.
-          [...scopeGroups, ...projectGroups.filter((project) => project.archived)]
+          [...scopeGroups, ...projectGroups.filter((project) => project.archived)].filter(
+            (project) =>
+              project.memberProjectRefs.some(
+                (ref) =>
+                  scopedProjectKeys === null ||
+                  scopedProjectKeys.has(sidebarViewProjectKey(ref.environmentId, ref.projectId)),
+              ),
+          )
         : scopedProjectGroups
       : null,
     keepEmptyFolders: (group) =>
@@ -3813,6 +3868,16 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           >
             <SidebarThreadHeader
               hasProjects={projects.length > 0 || excludedIds.length > 0}
+              views={
+                <SidebarViewPicker
+                  views={sidebarViews}
+                  activeView={scopedView}
+                  onSelect={selectView}
+                  onEditViews={() => {
+                    void router.navigate({ to: "/settings/views" });
+                  }}
+                />
+              }
               projectScope={
                 <SidebarProjectScopeMenu
                   triggerRef={projectScopeTriggerRef}
@@ -3992,6 +4057,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                     <T>Show all projects</T>
                   </button>
                 </>
+              ) : scopedView !== null ? (
+                scopedView.name ? (
+                  gt`No threads in ${{ view: scopedView.name }} yet`
+                ) : (
+                  gt`No threads in this view yet`
+                )
               ) : hasEnvironmentFilter ? (
                 <>
                   <span>
