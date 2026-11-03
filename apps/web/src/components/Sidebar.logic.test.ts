@@ -13,6 +13,7 @@ import {
   shouldRecedeThreadListRow,
 } from "@t3tools/client-runtime/state/thread-status";
 import {
+  resolveSidebarScopedProjectKeys,
   shouldCreateNewThreadInCurrentProject,
   resolveScopedNewThreadProjectRef,
   deleteSelectedThreadEntries,
@@ -832,5 +833,34 @@ describe("resolveScopedNewThreadProjectRef", () => {
         viewed: { environmentId: "env-remote", projectId: "api-remote" },
       }),
     ).toBe(remote);
+  });
+});
+
+describe("resolveSidebarScopedProjectKeys", () => {
+  const laptopApp = { environmentId: "laptop", projectId: "app" };
+  const laptopDocs = { environmentId: "laptop", projectId: "docs" };
+  const serverApp = { environmentId: "server", projectId: "app" };
+  const allProjectRefs = [laptopApp, laptopDocs, serverApp];
+
+  it("intersects the project and environment scopes", () => {
+    const cases = [
+      { chosen: null, environments: null, expected: null },
+      { chosen: null, environments: ["laptop"], expected: ["laptop:app", "laptop:docs"] },
+      {
+        chosen: [laptopApp, serverApp],
+        environments: null,
+        expected: ["laptop:app", "server:app"],
+      },
+      { chosen: [laptopApp, serverApp], environments: ["server"], expected: ["server:app"] },
+      { chosen: [laptopDocs], environments: ["server"], expected: [] },
+    ];
+    for (const { chosen, environments, expected } of cases) {
+      const keys = resolveSidebarScopedProjectKeys({
+        chosenProjectRefs: chosen,
+        allProjectRefs,
+        environmentIds: environments === null ? null : new Set(environments),
+      });
+      expect(keys === null ? null : [...keys]).toEqual(expected);
+    }
   });
 });

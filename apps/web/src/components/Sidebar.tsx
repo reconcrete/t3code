@@ -83,9 +83,11 @@ import {
   FolderIcon,
   FolderPlusIcon,
   PlusIcon,
+  ServerIcon,
   SettingsIcon,
 } from "lucide-react";
 import {
+  Fragment,
   useEffect,
   useLayoutEffect,
   useReducer,
@@ -196,6 +198,7 @@ import { resolveSidebarRowLayout } from "./sidebar/sidebarRowLayout";
 import { cn } from "~/lib/utils";
 import { ProjectEnvironmentBadge } from "./ProjectEnvironmentBadge";
 import { ProjectRowActions } from "./ProjectComboboxRow";
+import { EnvironmentMachineIcon } from "./EnvironmentMachineIcon";
 import {
   buildDraftActionMenuItems,
   buildThreadActionMenuItems,
@@ -212,6 +215,9 @@ import {
   deleteSelectedThreadEntries,
   ADD_PROJECT_SCOPE_ITEM_VALUE,
   filterSidebarProjectScopeItems,
+  resolveSidebarScopedProjectKeys,
+  SIDEBAR_ALL_ENVIRONMENTS_SCOPE,
+  SIDEBAR_ENVIRONMENT_SCOPE_PREFIX,
   isSidebarNestedLinkClick,
   isTrailingDoubleClick,
   orderItemsByPreferredIds,
@@ -814,6 +820,12 @@ function isOptimisticDropReleased(input: {
   return membershipChanged || foreignKeyLanded || allAssignmentsLanded;
 }
 
+interface SidebarScopeItem {
+  readonly value: string;
+  readonly label: string;
+  readonly environmentId: EnvironmentId | null;
+}
+
 // Build maps in a hook so the compiler can prove they are frozen and cache them.
 function useSidebarLookups() {
   const gt = useGT();
@@ -858,15 +870,33 @@ function useSidebarLookups() {
       });
     }),
   );
-  const projectScopeItems = [
-    { value: ADD_PROJECT_SCOPE_ITEM_VALUE, label: gt`Add project` },
-    { value: "all", label: gt`All projects` },
+  const environmentScopeItems: SidebarScopeItem[] =
+    environments.length > 1
+      ? [
+          {
+            value: SIDEBAR_ALL_ENVIRONMENTS_SCOPE,
+            label: gt`All environments`,
+            environmentId: null,
+          },
+          ...environments.map((environment) => ({
+            value: `${SIDEBAR_ENVIRONMENT_SCOPE_PREFIX}${environment.environmentId}`,
+            label: environment.label,
+            environmentId: environment.environmentId,
+          })),
+        ]
+      : [];
+  const projectScopeItems: SidebarScopeItem[] = [
+    { value: ADD_PROJECT_SCOPE_ITEM_VALUE, label: gt`Add project`, environmentId: null },
+    ...environmentScopeItems,
+    { value: "all", label: gt`All projects`, environmentId: null },
     ...pickableProjectGroups(projectGroups).map((project) => ({
       value: project.projectKey,
       label: project.displayName,
+      environmentId: null,
     })),
   ];
   return {
+    environments,
     projects,
     serverConfigs,
     projectGroups,
@@ -941,6 +971,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const gt = useGT();
   const messages = useMessages();
   const {
+    environments,
     projects,
     serverConfigs,
     projectGroups,
@@ -1048,6 +1079,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const projectGroupsRef = useRef(projectGroups);
   const persistedProjectScopeKeys = useUiStateStore((store) => store.sidebarProjectScopeKeys);
   const setPersistedProjectScopeKeys = useUiStateStore((store) => store.setSidebarProjectScopeKeys);
+  const persistedEnvironmentScopeIds = useUiStateStore((store) => store.sidebarEnvironmentScopeIds);
+  const setPersistedEnvironmentScopeIds = useUiStateStore(
+    (store) => store.setSidebarEnvironmentScopeIds,
+  );
   const [projectScopeMenuState, dispatchProjectScopeMenu] = useReducer(
     reduceSidebarProjectScopeMenuState,
     { open: false, query: "" },
@@ -1128,6 +1163,23 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     setPersistedProjectScopeKeys(keys);
     scrollSidebarToTop(sidebarContentRef.current);
   };
+  const setEnvironmentScopeIds = (ids: readonly string[]) => {
+    clearSelection();
+    setPersistedEnvironmentScopeIds(ids);
+  };
+  // A scoped environment that is no longer known reads as all environments; its id stays stored.
+  const knownEnvironmentIds = new Set<string>(
+    environments.map((environment) => environment.environmentId),
+  );
+  const chosenEnvironmentIds =
+    environments.length > 1
+      ? persistedEnvironmentScopeIds.filter((id) => knownEnvironmentIds.has(id))
+      : [];
+  const chosenEnvironmentIdSet =
+    chosenEnvironmentIds.length === 0 ? null : new Set<string>(chosenEnvironmentIds);
+  const hasMemberInChosenEnvironments = (project: SidebarProjectSnapshot) =>
+    chosenEnvironmentIdSet === null ||
+    project.memberProjectRefs.some((ref) => chosenEnvironmentIdSet.has(ref.environmentId));
   // A scope whose project is gone reads as all projects once every snapshot has
   // loaded. The stored keys are left alone, so the scope returns with its project.
   // An archived project's scope reads as all projects, matching the menu.
@@ -1141,19 +1193,22 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     settings: projectGroupingSettings,
     canClearMissingScope: allProjectSnapshotsReady && allProjectConfigsReady,
   }).filter((key) => !archivedProjectKeys.has(key));
-  const chosenProjectGroups = scopeGroups.filter((project) =>
-    chosenProjectScopeKeys.includes(project.projectKey),
+  // A chosen project with no copy in the scoped environments reads as unchosen.
+  const chosenProjectGroups = scopeGroups.filter(
+    (project) =>
+      chosenProjectScopeKeys.includes(project.projectKey) && hasMemberInChosenEnvironments(project),
   );
-  const chosenScopeProjectKeys =
-    chosenProjectGroups.length === 0
-      ? null
-      : new Set(
-          chosenProjectGroups.flatMap((project) =>
-            project.memberProjectRefs.map(
-              (projectRef) => `${projectRef.environmentId}:${projectRef.projectId}`,
-            ),
-          ),
-        );
+  const chosenScopeProjectKeys = resolveSidebarScopedProjectKeys({
+    chosenProjectRefs:
+      chosenProjectGroups.length === 0
+        ? null
+        : chosenProjectGroups.flatMap((project) => project.memberProjectRefs),
+    allProjectRefs: projects.map((project) => ({
+      environmentId: project.environmentId,
+      projectId: project.id,
+    })),
+    environmentIds: chosenEnvironmentIdSet,
+  });
   const isSearchingThreads = threadSearchQuery.trim().length > 0;
   const threads = useQuietThreadShells(isSearchingThreads);
   const promotingDraftThreadKeys = usePromotingDraftThreadKeys();
@@ -1201,12 +1256,23 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         : undefined,
   });
   const projectScopeKeys = revealWidensScope ? [] : chosenProjectScopeKeys;
-  const projectScopeKey = projectScopeKeys.length === 0 ? null : projectScopeKeys.join("\n");
+  const environmentScopeIds = revealWidensScope ? [] : chosenEnvironmentIds;
+  const scopedEnvironmentIdSet = revealWidensScope ? null : chosenEnvironmentIdSet;
+  const projectScopeKey =
+    projectScopeKeys.length === 0 && environmentScopeIds.length === 0
+      ? null
+      : [...environmentScopeIds.map((id) => `env:${id}`), ...projectScopeKeys].join("\n");
   const toggleProjectScopeKey = (key: string) =>
     setProjectScopeKeys(
       projectScopeKeys.includes(key)
         ? projectScopeKeys.filter((candidate) => candidate !== key)
         : [...projectScopeKeys, key],
+    );
+  const toggleEnvironmentScopeId = (id: string) =>
+    setEnvironmentScopeIds(
+      environmentScopeIds.includes(id)
+        ? environmentScopeIds.filter((candidate) => candidate !== id)
+        : [...environmentScopeIds, id],
     );
   // The widened scope outlives the reveal, so it is written back to the persisted
   // scope. Route changes arrive from history, links and the palette, and only this
@@ -1217,7 +1283,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     if (!revealWidensScope) return;
     clearSelection();
     setPersistedProjectScopeKeys([]);
-  }, [clearSelection, revealWidensScope, setPersistedProjectScopeKeys]);
+    setPersistedEnvironmentScopeIds([]);
+  }, [
+    clearSelection,
+    revealWidensScope,
+    setPersistedProjectScopeKeys,
+    setPersistedEnvironmentScopeIds,
+  ]);
   const revealActiveRow = useActiveRowReveal(routeReveal, routeRevealKey, routeKeyInPlace);
   const [departingThreadKey, setDepartingThreadKey] = useState<string | null>(null);
   if (departingThreadKey !== null && departingThreadKey !== routeThreadKey) {
@@ -1239,14 +1311,28 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       ? null
       : (projectScopeItems.find((item) => item.value === (projectScopeKeys[0] ?? "all")) ??
         projectScopeItems.find((item) => item.value === "all")!);
+  // Under an environment scope, the menu lists only projects that live there.
+  const environmentScopedItems = projectScopeItems.filter((item) => {
+    const project = projectGroupByScopeKey.get(item.value);
+    return !project || hasMemberInChosenEnvironments(project);
+  });
+  const hasEnvironmentScopeItems = projectScopeItems.some((item) => item.environmentId !== null);
+  const scopedEnvironmentLabels = environmentScopeIds.map(
+    (id) => environmentLabelById.get(id as EnvironmentId) ?? gt`Unknown environment`,
+  );
   const filteredProjectScopeItems = filterSidebarProjectScopeItems({
-    items: projectScopeItems,
+    items: environmentScopedItems,
     query: projectScopeMenuState.query,
     matches: (item, query) =>
       projectScopeFilter.contains(item, query, (candidate) => candidate.label),
   });
   const scopedProjectGroups = revealWidensScope ? [] : chosenProjectGroups;
-  const scopedProjectRefs = scopedProjectGroups.flatMap((project) => project.memberProjectRefs);
+  const scopedProjectRefs = scopedProjectGroups
+    .flatMap((project) => project.memberProjectRefs)
+    .filter(
+      (projectRef) =>
+        scopedEnvironmentIdSet === null || scopedEnvironmentIdSet.has(projectRef.environmentId),
+    );
   const scopedProjectKeys = revealWidensScope ? null : chosenScopeProjectKeys;
   const searchEnvironmentLabels =
     environmentLabelById.size > 1
@@ -1257,14 +1343,20 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           }),
         )
       : undefined;
-  const threadSearch = useThreadSearch(connectedEnvironmentIds, threadSearchQuery, {
-    ...(scopedProjectGroups.length === 0
-      ? {}
-      : { projectIdsByEnvironment: groupProjectIdsByEnvironment(scopedProjectRefs) }),
-    ...(searchEnvironmentLabels === undefined
-      ? {}
-      : { environmentLabels: searchEnvironmentLabels }),
-  });
+  const threadSearch = useThreadSearch(
+    scopedEnvironmentIdSet === null
+      ? connectedEnvironmentIds
+      : connectedEnvironmentIds.filter((id) => scopedEnvironmentIdSet.has(id)),
+    threadSearchQuery,
+    {
+      ...(scopedProjectGroups.length === 0
+        ? {}
+        : { projectIdsByEnvironment: groupProjectIdsByEnvironment(scopedProjectRefs) }),
+      ...(searchEnvironmentLabels === undefined
+        ? {}
+        : { environmentLabels: searchEnvironmentLabels }),
+    },
+  );
   const routeDraftIdForRows = routeTarget?.kind === "draft" ? routeTarget.draftId : null;
   const draftTerminalLabels = useDraftTerminalLabels();
 
@@ -1410,7 +1502,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     folderGroups: boringSidebarEnabled
       ? scopedProjectGroups.length === 0
         ? // An archived project keeps a folder for its active threads, below the rest.
-          [...scopeGroups, ...projectGroups.filter((project) => project.archived)]
+          [...scopeGroups, ...projectGroups.filter((project) => project.archived)].filter(
+            (project) =>
+              scopedEnvironmentIdSet === null ||
+              project.memberProjectRefs.some((ref) =>
+                scopedEnvironmentIdSet.has(ref.environmentId),
+              ),
+          )
         : scopedProjectGroups
       : null,
     keepEmptyFolders: (group) =>
@@ -3315,15 +3413,23 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       return;
                     }
                     if (!item) return;
+                    const isShiftClick =
+                      eventDetails.event instanceof MouseEvent && eventDetails.event.shiftKey;
                     if (item.value === ADD_PROJECT_SCOPE_ITEM_VALUE) {
                       dispatchProjectScopeMenu({ type: "open-changed", open: false });
                       openAddProjectCommandPalette();
+                    } else if (item.value === SIDEBAR_ALL_ENVIRONMENTS_SCOPE) {
+                      setEnvironmentScopeIds([]);
+                    } else if (item.environmentId !== null) {
+                      if (isShiftClick) {
+                        eventDetails.cancel();
+                        toggleEnvironmentScopeId(item.environmentId);
+                      } else {
+                        setEnvironmentScopeIds([item.environmentId]);
+                      }
                     } else if (item.value === "all") {
                       setProjectScopeKeys([]);
-                    } else if (
-                      eventDetails.event instanceof MouseEvent &&
-                      eventDetails.event.shiftKey
-                    ) {
+                    } else if (isShiftClick) {
                       // Canceling skips Base UI's commit, which would freeze the search query, and its close.
                       eventDetails.cancel();
                       toggleProjectScopeKey(item.value);
@@ -3336,18 +3442,30 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                     render={
                       <SidebarHeaderIconButton
                         label={
-                          scopedProjectGroups.length > 0
+                          scopedProjectGroups.length > 0 || scopedEnvironmentLabels.length > 0
                             ? gt`Projects: ${{
-                                projects: scopedProjectGroups
-                                  .map((project) => project.displayName)
-                                  .join(", "),
+                                projects: [
+                                  ...scopedEnvironmentLabels,
+                                  ...scopedProjectGroups.map((project) => project.displayName),
+                                ].join(", "),
                               }}`
                             : gt`Projects`
                         }
                       />
                     }
                   >
-                    {scopedProjectGroups.length > 1 ? (
+                    {scopedProjectGroups.length === 0 && environmentScopeIds.length > 0 ? (
+                      <span className="flex shrink-0">
+                        <EnvironmentMachineIcon
+                          aria-hidden
+                          kind={
+                            environmentMachineById.get(environmentScopeIds[0] as EnvironmentId) ??
+                            "server"
+                          }
+                          className="size-4"
+                        />
+                      </span>
+                    ) : scopedProjectGroups.length > 1 ? (
                       <span className="flex shrink-0">
                         {scopedProjectGroups.slice(0, 2).map((project, index) => (
                           <span
@@ -3415,6 +3533,17 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           return;
                         }
                         if (event.ctrlKey || event.altKey || event.metaKey) return;
+                        if (
+                          event.shiftKey &&
+                          event.key === "Enter" &&
+                          scopeKey?.startsWith(SIDEBAR_ENVIRONMENT_SCOPE_PREFIX)
+                        ) {
+                          event.preventDefault();
+                          toggleEnvironmentScopeId(
+                            scopeKey.slice(SIDEBAR_ENVIRONMENT_SCOPE_PREFIX.length),
+                          );
+                          return;
+                        }
                         if (event.shiftKey && event.key === "Enter") {
                           if (!project) return;
                           event.preventDefault();
@@ -3440,7 +3569,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       <T>No matching projects.</T>
                     </ComboboxEmpty>
                     <ComboboxList aria-multiselectable>
-                      {(item: (typeof projectScopeItems)[number]) => {
+                      {(item: SidebarScopeItem) => {
                         if (item.value === ADD_PROJECT_SCOPE_ITEM_VALUE) {
                           return (
                             <ComboboxItem key={item.value} hideIndicator value={item}>
@@ -3452,79 +3581,101 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           );
                         }
                         const project = projectGroupByScopeKey.get(item.value) ?? null;
+                        const isEnvironmentRow =
+                          item.environmentId !== null ||
+                          item.value === SIDEBAR_ALL_ENVIRONMENTS_SCOPE;
                         const isSelected = project
                           ? projectScopeKeys.includes(item.value)
-                          : projectScopeKeys.length === 0;
+                          : item.environmentId !== null
+                            ? environmentScopeIds.includes(item.environmentId)
+                            : isEnvironmentRow
+                              ? environmentScopeIds.length === 0
+                              : projectScopeKeys.length === 0;
                         return (
-                          <ComboboxItem
-                            key={item.value}
-                            hideIndicator
-                            value={item}
-                            aria-selected={isSelected}
-                            // The icon badge marks selection; Base UI's single value would shade one row.
-                            data-selected={undefined}
-                            onContextMenu={(event) => {
-                              if (project) handleProjectSettings(event, project);
-                            }}
-                          >
-                            <ProjectScopeRowIcon isSelected={isSelected}>
+                          <Fragment key={item.value}>
+                            {item.value === "all" && hasEnvironmentScopeItems ? (
+                              <div role="separator" className="mx-2 my-1 h-px bg-border" />
+                            ) : null}
+                            <ComboboxItem
+                              key={item.value}
+                              hideIndicator
+                              value={item}
+                              aria-selected={isSelected}
+                              // The icon badge marks selection; Base UI's single value would shade one row.
+                              data-selected={undefined}
+                              onContextMenu={(event) => {
+                                if (project) handleProjectSettings(event, project);
+                              }}
+                            >
+                              <ProjectScopeRowIcon isSelected={isSelected}>
+                                {project ? (
+                                  <ProjectFavicon
+                                    project={project}
+                                    fallbackProjects={groupIconFallbacks(
+                                      project.memberProjects,
+                                      project,
+                                    )}
+                                    className="size-4 shrink-0"
+                                  />
+                                ) : item.environmentId !== null ? (
+                                  <EnvironmentMachineIcon
+                                    aria-hidden
+                                    kind={
+                                      environmentMachineById.get(item.environmentId) ?? "server"
+                                    }
+                                    className="size-4 shrink-0"
+                                  />
+                                ) : isEnvironmentRow ? (
+                                  <ServerIcon className="size-4 shrink-0" />
+                                ) : (
+                                  <FolderIcon className="size-4 shrink-0" />
+                                )}
+                              </ProjectScopeRowIcon>
+                              <span className="min-w-0 truncate text-sm">{item.label}</span>
+                              {project && showProjectEnvironments ? (
+                                <ProjectEnvironmentBadge
+                                  group={project}
+                                  primaryEnvironmentId={primaryEnvironmentId}
+                                  machineByEnvironmentId={environmentMachineById}
+                                />
+                              ) : null}
                               {project ? (
-                                <ProjectFavicon
-                                  project={project}
-                                  fallbackProjects={groupIconFallbacks(
-                                    project.memberProjects,
-                                    project,
-                                  )}
-                                  className="size-4 shrink-0"
+                                <ProjectRowActions
+                                  pin={
+                                    canPinProject(project) ? (
+                                      <ProjectPinButton
+                                        name={project.displayName}
+                                        pinned={project.pinned}
+                                        shortcutLabel={shortcutLabelForCommand(
+                                          keybindings,
+                                          "thread.pin",
+                                        )}
+                                        onToggle={() => toggleProjectGroupPin(project)}
+                                      />
+                                    ) : null
+                                  }
+                                  settings={
+                                    <Button
+                                      size="icon-xs"
+                                      variant="ghost-muted"
+                                      tabIndex={-1}
+                                      aria-hidden="true"
+                                      title={gt`Project settings for ${{ project: project.displayName }}`}
+                                      onPointerDown={(event) => event.stopPropagation()}
+                                      onClick={(event) => {
+                                        void handleProjectSettings(event, project);
+                                      }}
+                                    >
+                                      <SettingsIcon className="size-3.5" />
+                                    </Button>
+                                  }
                                 />
                               ) : (
-                                <FolderIcon className="size-4 shrink-0" />
+                                // Keeps non-project rows as tall as the project rows.
+                                <span className="ml-auto size-7 shrink-0 sm:size-6" />
                               )}
-                            </ProjectScopeRowIcon>
-                            <span className="min-w-0 truncate text-sm">{item.label}</span>
-                            {project && showProjectEnvironments ? (
-                              <ProjectEnvironmentBadge
-                                group={project}
-                                primaryEnvironmentId={primaryEnvironmentId}
-                                machineByEnvironmentId={environmentMachineById}
-                              />
-                            ) : null}
-                            {project ? (
-                              <ProjectRowActions
-                                pin={
-                                  canPinProject(project) ? (
-                                    <ProjectPinButton
-                                      name={project.displayName}
-                                      pinned={project.pinned}
-                                      shortcutLabel={shortcutLabelForCommand(
-                                        keybindings,
-                                        "thread.pin",
-                                      )}
-                                      onToggle={() => toggleProjectGroupPin(project)}
-                                    />
-                                  ) : null
-                                }
-                                settings={
-                                  <Button
-                                    size="icon-xs"
-                                    variant="ghost-muted"
-                                    tabIndex={-1}
-                                    aria-hidden="true"
-                                    title={gt`Project settings for ${{ project: project.displayName }}`}
-                                    onPointerDown={(event) => event.stopPropagation()}
-                                    onClick={(event) => {
-                                      void handleProjectSettings(event, project);
-                                    }}
-                                  >
-                                    <SettingsIcon className="size-3.5" />
-                                  </Button>
-                                }
-                              />
-                            ) : (
-                              // Keeps "All projects" as tall as the project rows.
-                              <span className="ml-auto size-7 shrink-0 sm:size-6" />
-                            )}
-                          </ComboboxItem>
+                            </ComboboxItem>
+                          </Fragment>
                         );
                       }}
                     </ComboboxList>
@@ -3679,6 +3830,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                     <T>Show all projects</T>
                   </button>
                 </>
+              ) : scopedEnvironmentLabels.length > 0 ? (
+                gt`No threads on ${{ environments: scopedEnvironmentLabels.join(", ") }} yet`
               ) : (
                 <T>No threads yet</T>
               )}
