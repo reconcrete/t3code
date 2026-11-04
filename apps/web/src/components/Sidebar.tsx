@@ -111,6 +111,7 @@ import {
   resolveShortcutCommand,
   shortcutLabelForCommand,
   threadJumpCommandForIndex,
+  sidebarViewJumpIndexFromCommand,
   threadJumpIndexFromCommand,
   threadTraversalDirectionFromCommand,
 } from "../keybindings";
@@ -3310,7 +3311,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         matchCommand: (candidate) =>
           capture
             ? threadTraversalDirectionFromCommand(candidate) !== null
-            : threadJumpIndexFromCommand(candidate) !== null,
+            : threadJumpIndexFromCommand(candidate) !== null ||
+              sidebarViewJumpIndexFromCommand(candidate) !== null,
         readContext: () => threadShortcutContext(routeThreadRef),
       });
       const navigateToRowKey = (targetRowKey: string | null) => {
@@ -3329,7 +3331,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       // bubble phase, because focused widgets (the SSH host suggestions) claim them.
       const traversalDirection = capture ? threadTraversalDirectionFromCommand(command) : null;
       const jumpIndex = capture ? null : threadJumpIndexFromCommand(command ?? "");
-      if (traversalDirection === null && jumpIndex === null) return;
+      const viewJumpIndex = capture ? null : sidebarViewJumpIndexFromCommand(command ?? "");
+      if (traversalDirection === null && jumpIndex === null && viewJumpIndex === null) return;
       if (blockConfirmationShortcut(event)) return;
       if (traversalDirection !== null) {
         navigateToRowKey(
@@ -3339,6 +3342,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             direction: traversalDirection,
           }),
         );
+        return;
+      }
+      if (viewJumpIndex !== null) {
+        const view = sidebarViews[viewJumpIndex];
+        if (!view) return;
+        event.preventDefault();
+        event.stopPropagation();
+        // Pressing the active view's shortcut again goes back to all threads.
+        selectView(view.id === chosenView?.id ? null : view.id);
         return;
       }
       if (jumpIndex === null) return;
@@ -3353,6 +3365,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       window.removeEventListener("keydown", onBubbleKeyDown);
     };
   }, [
+    chosenView?.id,
     draftIdByRowKey,
     keybindings,
     navigateToDraft,
@@ -3360,6 +3373,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     orderedRowKeys,
     routeRowKey,
     routeThreadRef,
+    selectView,
+    sidebarViews,
     threadByKey,
   ]);
 

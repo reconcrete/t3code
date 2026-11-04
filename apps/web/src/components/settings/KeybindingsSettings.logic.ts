@@ -579,6 +579,10 @@ export function commandLabel(command: KeybindingCommand, resolve: MessageResolve
   if (usageLabel) return resolve(usageLabel);
   const lateLabel = LATE_COMMAND_LABELS[command];
   if (lateLabel) return resolve(lateLabel);
+  const sidebarViewJump = /^sidebarView\.jump\.(\d)$/.exec(command);
+  if (sidebarViewJump) {
+    return resolve(msg`Sidebar: Open View ${{ number: sidebarViewJump[1] }}`);
+  }
   const raw = String(command);
   if (raw.startsWith("thread.jump.")) {
     return resolve(msg`Thread: Jump: ${{ n: raw.slice("thread.jump.".length) }}`);
