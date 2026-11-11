@@ -33,6 +33,7 @@ import {
 import { messageSearchTokens } from "@t3tools/shared/paletteSearch";
 import { normalizeThreadSearchQuery } from "@t3tools/shared/String";
 import { mergeBranchRefPages, type VcsRefTarget } from "@t3tools/client-runtime/state/vcs";
+import type { FilesystemBrowseEntry } from "@t3tools/contracts/filesystem";
 import * as Cause from "effect/Cause";
 import * as Schema from "effect/Schema";
 import * as Effect from "effect/Effect";
@@ -43,7 +44,7 @@ import { useEffect, useState } from "react";
 
 import type { MessageResolver } from "../i18n/messages";
 import { appAtomRegistry } from "../rpc/atomRegistry";
-import { useFilesystemReadAccess } from "./filesystem";
+import { filesystemEnvironment, useFilesystemReadAccess } from "./filesystem";
 import { orchestrationEnvironment } from "./orchestration";
 import { olderSettledThreads, threadFamilies } from "./threads";
 import { isPaginatedBranchesNextPagePending } from "./paginatedBranches";
@@ -62,6 +63,7 @@ const THREAD_SEARCH_MULTI_ENV_DEBOUNCE_MS = 180;
 const VCS_REF_LIST_LIMIT = 100;
 const EMPTY_REFS: ReadonlyArray<VcsRef> = [];
 const EMPTY_PROJECT_ENTRIES: ReadonlyArray<ProjectEntry> = [];
+const EMPTY_BROWSE_ENTRIES: ReadonlyArray<FilesystemBrowseEntry> = [];
 const EMPTY_CONTENT_MATCHES: ReadonlyArray<ProjectContentMatch> = [];
 const INITIAL_BRANCH_CURSORS = [undefined] as const;
 const EMPTY_THREAD_SEARCH_MATCHES: ReadonlyArray<EnvironmentThreadSearchMatch> = Object.freeze([]);
@@ -473,6 +475,32 @@ export function useComposerPathSearch(
     { allowEmptyQuery: true },
     resolve,
   );
+}
+
+/** Lists one folder for an `@` path outside the project; each folder is one cached request. */
+export function useComposerPathBrowse(target: {
+  readonly environmentId: EnvironmentId | null;
+  readonly cwd: string | null;
+  readonly directoryPath: string | null;
+}) {
+  const fileAccess = useFilesystemReadAccess(target.environmentId);
+  const hasTarget = target.environmentId !== null && target.directoryPath !== null;
+  const result = useEnvironmentQuery(
+    fileAccess.canReadFiles && target.environmentId !== null && target.directoryPath !== null
+      ? filesystemEnvironment.browse({
+          environmentId: target.environmentId,
+          input: {
+            partialPath: target.directoryPath,
+            includeFiles: true,
+            ...(target.cwd === null ? {} : { cwd: target.cwd }),
+          },
+        })
+      : null,
+  );
+  return {
+    entries: result.data?.entries ?? EMPTY_BROWSE_ENTRIES,
+    isPending: hasTarget && (fileAccess.isPending || result.isPending),
+  };
 }
 
 interface ProjectContentSearchTarget {
