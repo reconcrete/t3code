@@ -167,14 +167,14 @@ export const make = Effect.gen(function* () {
   const workspacePaths = yield* WorkspacePaths.WorkspacePaths;
   const workspaceSearchIndexes = yield* WorkspaceSearchIndex.WorkspaceSearchIndexMap;
   let pendingSymlinkTargetStats = 0;
-  const statSymlinkTarget = (candidate: { readonly name: string; readonly fullPath: string }) => {
+  const statSymlinkTarget = (fullPath: string): Promise<"file" | "directory" | null> => {
     if (pendingSymlinkTargetStats >= MAX_PENDING_SYMLINK_TARGET_STATS) {
       return Promise.resolve(null);
     }
     pendingSymlinkTargetStats++;
-    return NodeFSP.stat(candidate.fullPath)
+    return NodeFSP.stat(fullPath)
       .then(
-        (stats) => (stats.isDirectory() ? candidate : null),
+        (stats) => (stats.isDirectory() ? "directory" : stats.isFile() ? "file" : null),
         () => null,
       )
       .finally(() => {
@@ -273,7 +273,12 @@ export const make = Effect.gen(function* () {
 
       const showHidden = endsWithSeparator || prefix.startsWith(".");
       const lowerPrefix = prefix.toLowerCase();
-      const entries: Array<{ readonly name: string; readonly fullPath: string }> = [];
+      const includeFiles = input.includeFiles === true;
+      const entries: Array<{
+        readonly name: string;
+        readonly fullPath: string;
+        readonly kind?: "file" | "directory";
+      }> = [];
       const symlinkCandidates: Array<{ readonly name: string; readonly fullPath: string }> = [];
       for (const dirent of dirents) {
         // Project workspace roots are trimmed on decode, so a trailing-space folder would add a different path.
@@ -286,24 +291,33 @@ export const make = Effect.gen(function* () {
         }
         const fullPath = path.join(parentPath, dirent.name);
         if (dirent.isDirectory()) {
-          entries.push({ name: dirent.name, fullPath });
+          entries.push(
+            includeFiles
+              ? { name: dirent.name, fullPath, kind: "directory" }
+              : { name: dirent.name, fullPath },
+          );
+        } else if (includeFiles && dirent.isFile()) {
+          entries.push({ name: dirent.name, fullPath, kind: "file" });
         } else if (dirent.isSymbolicLink()) {
           symlinkCandidates.push({ name: dirent.name, fullPath });
         }
       }
       if (symlinkCandidates.length > 0) {
-        const resolvedSymlinks = yield* Effect.forEach(
+        const resolvedKinds = yield* Effect.forEach(
           symlinkCandidates,
           (candidate) =>
-            Effect.promise(() => statSymlinkTarget(candidate)).pipe(
+            Effect.promise(() => statSymlinkTarget(candidate.fullPath)).pipe(
               Effect.timeoutOption(SYMLINK_TARGET_STAT_TIMEOUT),
               Effect.map(Option.getOrNull),
             ),
           { concurrency: MAX_PENDING_SYMLINK_TARGET_STATS },
         );
-        for (const candidate of resolvedSymlinks) {
-          if (candidate !== null) entries.push(candidate);
-        }
+        symlinkCandidates.forEach((candidate, index) => {
+          const kind = resolvedKinds[index];
+          if (kind === "directory" || (includeFiles && kind === "file")) {
+            entries.push(includeFiles ? { ...candidate, kind } : candidate);
+          }
+        });
       }
 
       return {
