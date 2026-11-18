@@ -895,6 +895,12 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("command menu dollar $ slash /")],
   },
   {
+    id: "right-panel-open-maximized",
+    title: msg("Open maximized"),
+    to: "/settings/chat",
+    searchTerms: ["right side panel maximize maximized full width diff pull request surface open"],
+  },
+  {
     id: "composer-rich-text",
     title: msg("Rich text composer"),
     to: "/settings/chat",
