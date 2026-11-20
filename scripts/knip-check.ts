@@ -38,6 +38,7 @@ const EXPORT_WORKSPACES = [
   "packages/provider-muse",
   "packages/provider-opencode",
   "packages/provider-copilot",
+  "packages/provider-satforge",
   "packages/provider-cursor",
   "packages/provider-fx",
   "packages/provider-kiro",

@@ -33,6 +33,7 @@ const BUILT_IN_DRIVER_ORDER: ReadonlyArray<string> = [
   "cursor",
   "opencode",
   "githubCopilot",
+  "satforge",
   "antigravity",
   "fx",
   "kiro",
