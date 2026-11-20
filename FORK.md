@@ -108,3 +108,26 @@ Commit: `feat(web): open diff and pull request panels maximized`
 - Check: the "sizes the panel for the surface a user opens" case in
   `rightPanelStore.test.ts`, then open Diff (maximized), add Files (normal), and toggle
   with the shortcut.
+
+## SatForge provider
+
+Commit: `feat(server): add SatForge provider`
+
+- A `satforge` driver for SatForge's OpenAI-compatible inference API, paid in sats.
+  Settings: API key (a secret field), base URL (blank means
+  `https://inference.satforge.app/v1`), and the OpenCode binary path.
+- SatForge only serves `/chat/completions`, so the driver runs on OpenCode: it wraps
+  `OpenCodeDriver.create`, passes `OPENCODE_CONFIG_CONTENT` with `enabled_providers:
+  ["satforge"]` and an `@ai-sdk/openai-compatible` provider whose models come from
+  `/v1/models`, then rebrands the snapshot (driver, models, auth label, no usage limits).
+  Breaks when upstream changes the `ProviderInstance` or `ManagedServerProvider` shape or
+  how OpenCode reads `OPENCODE_CONFIG_CONTENT`.
+- All logic is in `packages/provider-satforge`. Hooks are one-line registrations:
+  `builtInDrivers.ts`, `settingsSecrets.ts`, `managedProviders.ts`, `providerClients.ts`,
+  `providerStatusCache.ts`, the default-disabled list in `contracts/settings.ts`, default
+  models in `contracts/model.ts`, the knip workspace list, `release-smoke.ts`, and the
+  package.json deps.
+- Official builds keep a `satforge` instance in settings (unknown drivers round-trip) and
+  show it as unavailable.
+- Check: `packages/provider-satforge` tests, then add SatForge in Settings > Providers, set
+  the key, and run a turn that reads a file.
